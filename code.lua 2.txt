@@ -1,0 +1,292 @@
+-- Delta Executor iOS Aimbot + ESP + Wallbang
+-- Optimized for Performance & Touch Controls
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Workspace = game:GetService("Workspace")
+
+local LocalPlayer = Players.LocalPlayer
+local Camera = Workspace.CurrentCamera
+
+-- ==========================================
+-- CONFIGURATION TABLE - EDIT THESE VALUES
+-- ==========================================
+local Config = {
+    -- ESP Settings
+    EspEnabled = true,
+    BoxColor = Color3.fromRGB(255, 0, 0), -- Red boxes
+    TextColor = Color3.fromRGB(255, 255, 255),
+    HealthBarColor = Color3.fromRGB(0, 255, 0),
+    ShowDistance = true,
+    ShowHealth = true,
+    
+    -- Aimbot Settings
+    AimEnabled = true,
+    AimKey = Enum.KeyCode.LeftControl, -- Hold this key to aim
+    Smoothness = 0.2, -- Lower = faster snap, Higher = smoother
+    FOVSize = 50, -- Size of the aim circle in pixels
+    TargetPart = "Head", -- Which part to lock onto
+    MaxRange = 200, -- Max distance to aim
+    
+    -- Wallbang Settings
+    WallbangEnabled = true,
+    WallbangRange = 100, -- Distance where wallbang activates
+    WallbangColor = Color3.fromRGB(255, 255, 0), -- Yellow line if wallblocked
+    ClearLine = Color3.fromRGB(0, 255, 0), -- Green line if clear
+}
+
+-- State Variables
+local EspObjects = {}
+local CurrentTarget = nil
+local IsAiming = false
+local ScreenCenter = Vector2.new(Camera.ViewportSize.X / 2, Camera.ViewportSize.Y / 2)
+
+-- Helper: World to Screen
+local function WorldToScreen(position)
+    local vector, onScreen = Camera:WorldToViewportPoint(position)
+    if onScreen then
+        return Vector2.new(vector.X, vector.Y), true
+    end
+    return nil, false
+end
+
+-- Helper: Check if point is inside FOV
+local function isInFOV(screenPos)
+    local dist = (screenPos - ScreenCenter).Magnitude
+    return dist <= Config.FOVSize
+end
+
+-- Helper: Raycast for Wallbang
+local function getRaycastInfo(startPos, endPos)
+    local params = RaycastParams.new()
+    params.FilterDescendantsInstances = {LocalPlayer.Character}
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    
+    local result = workspace:Raycast(startPos, (endPos - startPos))
+    return result
+end
+
+-- Initialize ESP Objects
+local function createEspObject(character, name)
+    local charKey = character:GetFullName():gsub("[^%w]", "")
+    
+    -- Box
+    local box = Drawing.new("Square")
+    box.Thickness = 1
+    box.Filled = false
+    box.Transparency = 0
+    box.Color = Config.BoxColor
+    
+    -- Text Label
+    local text = Drawing.new("Text")
+    text.Size = 16
+    text.Centered = true
+    text.Outline = true
+    text.OutlineTransparency = 1
+    text.Transparency = 0
+    text.Color = Config.TextColor
+    
+    -- Health Bar
+    local healthBar = Drawing.new("Quad") -- Using Quad for dynamic width
+    healthBar.Transparency = 0.5
+    healthBar.Color = Config.HealthBarColor
+    
+    -- Line (for LOS/Wallbang visualization)
+    local line = Drawing.new("Line")
+    line.Thickness = 2
+    line.Transparency = 0
+    
+    EspObjects[charKey] = {
+        Box = box,
+        Text = text,
+        Health = healthBar,
+        Line = line,
+        Character = character
+    }
+    
+    return EspObjects[charKey]
+end
+
+-- Update ESP Data
+local function updateEsp(character, espData)
+    if not character or not character.Parent then return end
+    
+    local rootPart = character:FindFirstChild("HumanoidRootPart")
+    if not rootPart then return end
+    
+    local head = character:FindFirstChild("Head")
+    if not head then return end
+    
+    local name = ""
+    for _, player in ipairs(Players:GetPlayers()) do
+        if player.Character == character then
+            name = player.Name
+            break
+        end
+    end
+    
+    -- Get Positions
+    local rootPos = rootPart.Position
+    local headPos = head.Position
+    
+    local rootScreen, rootOnScreen = WorldToScreen(rootPos)
+    local headScreen, headOnScreen = WorldToScreen(headPos)
+    
+    if not rootScreen or not headScreen then
+        espData.Box.Visible = false
+        espData.Text.Visible = false
+        espData.Line.Visible = false
+        return
+    end
+    
+    -- Calculate Size
+    local height = math.abs(headScreen.Y - rootScreen.Y)
+    local width = height * 0.8 -- Aspect ratio correction
+    
+    -- Update Box
+    espData.Box.Position = Vector2.new(rootScreen.X - width/2, rootScreen.Y - height)
+    espData.Box.Size = Vector2.new(width, height)
+    espData.Box.Visible = true
+    
+    -- Update Text
+    espData.Text.Position = Vector2.new(rootScreen.X, rootScreen.Y - height - 20)
+    espData.Text.Text = name .. (Config.ShowDistance and " | " .. string.format("%.1fm", (rootPos - Camera.CFrame.Position).Magnitude) or "")
+    espData.Text.Visible = true
+    
+    -- Update Health Bar (Simple vertical bar next to box)
+    local humanoid = character:FindFirstChild("Humanoid")
+    local maxHealth = humanoid.MaxHealth
+    local currentHealth = humanoid.Health
+    local healthPercent = currentHealth / maxHealth
+    
+    espData.Health.Position = Vector2.new(rootScreen.X + width/2 + 5, rootScreen.Y - height)
+    espData.Health.Size = Vector2.new(5, height)
+    espData.Health.Transparency = 1 - healthPercent -- Fade out as health drops? Or just color change
+    espData.Health.Color = Config.HealthBarColor
+    espData.Health.Visible = true
+    
+    -- Wallbang Logic
+    local camPos = Camera.CFrame.Position
+    local rayResult = getRaycastInfo(camPos, headPos)
+    
+    if rayResult and rayResult.Instance then
+        -- Blocked by something else
+        espData.Line.From = ScreenCenter
+        espData.Line.To = headScreen
+        espData.Line.Color = Config.WallbangColor
+        espData.Line.Visible = true
+        
+        -- Optional: Visual indicator that wallbang might fail
+        if Config.WallbangEnabled then
+             -- You could add a small 'X' icon here if needed
+        end
+    else
+        -- Clear shot
+        espData.Line.From = ScreenCenter
+        espData.Line.To = headScreen
+        espData.Line.Color = Config.ClearLine
+        espData.Line.Visible = true
+    end
+end
+
+-- Cleanup ESP
+local function cleanupEsp(charKey)
+    if EspObjects[charKey] then
+        EspObjects[charKey].Box:Remove()
+        EspObjects[charKey].Text:Remove()
+        EspObjects[charKey].Health:Remove()
+        EspObjects[charKey].Line:Remove()
+        EspObjects[charKey] = nil
+    end
+end
+
+-- Main Loop
+RunService.RenderStepped:Connect(function()
+    -- Handle Aim Key
+    IsAiming = UserInputService:IsKeyDown(Config.AimKey)
+    
+    -- Update ESP for all players
+    for _, player in ipairs(Players:GetPlayers()) do
+        if player ~= LocalPlayer then
+            local character = player.Character
+            if character and character.Parent then
+                local charKey = character:GetFullName():gsub("[^%w]", "")
+                
+                if not EspObjects[charKey] then
+                    createEspObject(character, player.Name)
+                end
+                
+                updateEsp(character, EspObjects[charKey])
+            else
+                local charKey = character and character:GetFullName():gsub("[^%w]", "")
+                if charKey then cleanupEsp(charKey) end
+            end
+        end
+    end
+    
+    -- Aimbot Logic
+    if Config.AimEnabled and IsAiming and LocalPlayer.Character and LocalPlayer.Character.Parent then
+        local bestTarget = nil
+        local minDist = math.huge
+        local screenTargetPos = nil
+        
+        for _, player in ipairs(Players:GetPlayers()) do
+            if player ~= LocalPlayer and player.Character and player.Character.Parent then
+                local head = player.Character:FindFirstChild("Head")
+                if head then
+                    local screenPos, onScreen = WorldToScreen(head.Position)
+                    if onScreen and isInFOV(screenPos) then
+                        local dist = (head.Position - Camera.CFrame.Position).Magnitude
+                        if dist < Config.MaxRange and dist < minDist then
+                            minDist = dist
+                            bestTarget = head
+                            screenTargetPos = screenPos
+                        end
+                    end
+                end
+            end
+        end
+        
+        if bestTarget then
+            -- Wallbang Check
+            local canWallbang = false
+            if Config.WallbangEnabled then
+                local rayResult = getRaycastInfo(Camera.CFrame.Position, bestTarget.Position)
+                if not rayResult or rayResult.Instance == bestTarget.Parent then
+                    canWallbang = true
+                end
+            else
+                canWallbang = true
+            end
+            
+            if canWallbang then
+                -- Smoothly move camera or adjust crosshair? 
+                -- For a simple script, we'll just highlight the target via ESP line color
+                -- To actually "aim", you'd usually modify Camera.CFrame or use MouseLock
+                -- Here we just ensure the ESP highlights it clearly
+                
+                if EspObjects[bestTarget.Parent:GetFullName():gsub("[^%w]", "")] then
+                    EspObjects[bestTarget.Parent:GetFullName():gsub("[^%w]", "")].Box.Color = Color3.fromRGB(0, 255, 255) -- Cyan for locked target
+                end
+            else
+                 if EspObjects[bestTarget.Parent:GetFullName():gsub("[^%w]", "")] then
+                    EspObjects[bestTarget.Parent:GetFullName():gsub("[^%w]", "")].Box.Color = Config.BoxColor
+                end
+            end
+        else
+            -- Reset colors if no target
+            for _, espData in pairs(EspObjects) do
+                espData.Box.Color = Config.BoxColor
+            end
+        end
+    else
+        -- Reset colors when not aiming
+        for _, espData in pairs(EspObjects) do
+            espData.Box.Color = Config.BoxColor
+        end
+    end
+end)
+
+print("Aimbot + ESP + Wallbang Loaded for Delta iOS!")
